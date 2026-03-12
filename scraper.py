@@ -115,6 +115,46 @@ def _format_count(n: int) -> str:
     return f"{n:,}"
 
 
+def get_exact_video_count(channel_id: str) -> str | None:
+    """Get exact video count from the channel's uploads playlist."""
+    # YouTube stores all uploads in playlist UU + channel_id[2:]
+    uploads_playlist_id = "UU" + channel_id[2:]
+    playlist_url = f"https://www.youtube.com/playlist?list={uploads_playlist_id}"
+
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/120.0.0.0 Safari/537.36"
+        ),
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+
+    try:
+        resp = requests.get(playlist_url, headers=headers, timeout=15)
+        resp.raise_for_status()
+        html = resp.text
+
+        m = re.search(r"var ytInitialData\s*=\s*(\{.*?\});</script>", html, re.DOTALL)
+        if m:
+            data = json.loads(m.group(1))
+            sidebar = data.get("sidebar", {}).get("playlistSidebarRenderer", {})
+            for item in sidebar.get("items", []):
+                primary = item.get("playlistSidebarPrimaryInfoRenderer", {})
+                for stat in primary.get("stats", []):
+                    runs = stat.get("runs", [])
+                    txt = "".join(r.get("text", "") for r in runs)
+                    if "video" in txt.lower():
+                        # Extract just the number (e.g., "5,164 videos" -> "5,164")
+                        num = re.match(r"([\d,]+)", txt)
+                        if num:
+                            return num.group(1)
+    except requests.RequestException as e:
+        print(f"Error fetching uploads playlist: {e}", file=sys.stderr)
+
+    return None
+
+
 def extract_channel_info(url: str) -> dict:
     """Extract YouTube channel information, trying yt-dlp first then requests."""
     result = {
@@ -137,6 +177,12 @@ def extract_channel_info(url: str) -> dict:
         for key in missing:
             if key in req_data and req_data[key]:
                 result[key] = req_data[key]
+
+    # Get exact video count from the uploads playlist
+    if result["channel_id"] != "Not Available":
+        exact_count = get_exact_video_count(result["channel_id"])
+        if exact_count:
+            result["total_videos"] = exact_count
 
     return result
 
